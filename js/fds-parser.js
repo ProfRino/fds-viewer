@@ -102,6 +102,14 @@ class FDSParser {
             const ampIdx = cleanedText.indexOf('&', i);
             if (ampIdx === -1) break;
 
+            // FDS only recognizes a namelist when '&' is the first non-whitespace
+            // character on its line (e.g. '/&OBST ...' is treated as a comment).
+            const lineStart = cleanedText.lastIndexOf('\n', ampIdx - 1) + 1;
+            if (/[^ \t\r]/.test(cleanedText.slice(lineStart, ampIdx))) {
+                i = ampIdx + 1;
+                continue;
+            }
+
             // Extract group name
             let nameEnd = ampIdx + 1;
             while (nameEnd < cleanedText.length && /\w/.test(cleanedText[nameEnd])) nameEnd++;

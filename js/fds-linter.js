@@ -263,20 +263,30 @@ function _lintParseRecords(text) {
     }
     const flat = chars.join('');
 
+    const isLineStartAmp = (pos) => {
+        let p = pos - 1;
+        while (p >= 0 && flat[p] !== '\n') {
+            if (flat[p] !== ' ' && flat[p] !== '\t') return false;
+            p--;
+        }
+        return true;
+    };
+
     const records = [];
-    const HEAD_RE = /&(\w+)/g;
+    const HEAD_RE = /(?:^|\n)[ \t]*&(\w+)/g;
     let searchFrom = 0, mo;
     while ((mo = HEAD_RE.exec(flat)) !== null) {
-        if (mo.index < searchFrom) continue;
+        const ampPos = flat.indexOf('&', mo.index);
+        if (ampPos < searchFrom) continue;
         const name = mo[1].toUpperCase();
-        const bodyStart = mo.index + mo[0].length;
+        const bodyStart = ampPos + 1 + mo[1].length;
         let j = bodyStart, inQ = null, found = false, unterminated = false;
         while (j < flat.length) {
             const ch = flat[j];
             if (inQ) { if (ch === inQ) inQ = null; }
             else if (ch === "'" || ch === '"') inQ = ch;
             else if (ch === '/') { found = true; break; }
-            else if (ch === '&') {
+            else if (ch === '&' && isLineStartAmp(j)) {
                 // Next record starts before we found / — this record is unterminated
                 let k = j + 1;
                 while (k < flat.length && (flat[k] === ' ' || flat[k] === '\t')) k++;
@@ -294,15 +304,16 @@ function _lintParseRecords(text) {
             const lastContentPos = j > bodyStart ? j - 1 : bodyStart;
             records.push({
                 name,
-                line: lineOf[mo.index] || 1,
-                lineEnd: lineOf[lastContentPos] || lineOf[mo.index] || 1,
+                line: lineOf[ampPos] || 1,
+                lineEnd: lineOf[lastContentPos] || lineOf[ampPos] || 1,
                 params: _parseParamsFds(body),
                 _body: body,
-                _bodyLine: lineOf[bodyStart] || lineOf[mo.index] || 1,
+                _bodyLine: lineOf[bodyStart] || lineOf[ampPos] || 1,
                 _unterminated: unterminated || undefined,
             });
-            // If unterminated, restart from the & so the next record is re-parsed correctly
-            HEAD_RE.lastIndex = unterminated ? j : j + 1;
+            // If unterminated, restart from the & (or its line start) so the next record is re-parsed correctly
+            const nextPos = unterminated ? Math.max(0, flat.lastIndexOf('\n', j)) : j + 1;
+            HEAD_RE.lastIndex = nextPos;
             searchFrom = unterminated ? j : j + 1;
         }
     }
@@ -328,6 +339,79 @@ function _definedSpecies(records) {
 function _hasImplicitSoot(records) {
     return records.some(r => r.name === 'REAC' && r.params.SOOT_YIELD != null) &&
           !records.some(r => r.name === 'SPEC' && String(r.params.ID || '').toUpperCase() === 'SOOT');
+}
+
+function _expandedMeshXBs(records) {
+    const mults = {};
+    for (const r of records) {
+        if (r.name !== 'MULT' || !r.params.ID) continue;
+        const p = r.params;
+        const dxb = Array.isArray(p.DXB) && p.DXB.length === 6 ? p.DXB.map(Number) : null;
+        mults[String(p.ID)] = {
+            dx: Number(p.DX) || 0,
+            dy: Number(p.DY) || 0,
+            dz: Number(p.DZ) || 0,
+            dxb,
+            i_lower: Number(p.I_LOWER) || 0,
+            i_upper: Number(p.I_UPPER) || 0,
+            j_lower: Number(p.J_LOWER) || 0,
+            j_upper: Number(p.J_UPPER) || 0,
+            k_lower: Number(p.K_LOWER) || 0,
+            k_upper: Number(p.K_UPPER) || 0,
+            n_lower: p.N_LOWER != null ? Number(p.N_LOWER) : null,
+            n_upper: p.N_UPPER != null ? Number(p.N_UPPER) : null,
+        };
+    }
+
+    const out = [];
+    const MAX_EXPAND = 10000;
+    for (const r of records) {
+        if (r.name !== 'MESH' || !Array.isArray(r.params.XB) || r.params.XB.length !== 6) continue;
+        const xb = r.params.XB;
+        const mid = r.params.MULT_ID != null ? String(r.params.MULT_ID) : '';
+        const mult = mid ? mults[mid] : null;
+        if (!mult) {
+            out.push(xb);
+            continue;
+        }
+        let added = 0;
+        if (mult.n_lower !== null && mult.n_upper !== null) {
+            for (let n = mult.n_lower; n <= mult.n_upper && added < MAX_EXPAND; n++) {
+                if (mult.dxb) {
+                    out.push([
+                        xb[0] + mult.dxb[0] * n, xb[1] + mult.dxb[1] * n,
+                        xb[2] + mult.dxb[2] * n, xb[3] + mult.dxb[3] * n,
+                        xb[4] + mult.dxb[4] * n, xb[5] + mult.dxb[5] * n,
+                    ]);
+                } else {
+                    out.push([
+                        xb[0] + mult.dx * n, xb[1] + mult.dx * n,
+                        xb[2] + mult.dy * n, xb[3] + mult.dy * n,
+                        xb[4] + mult.dz * n, xb[5] + mult.dz * n,
+                    ]);
+                }
+                added++;
+            }
+        } else {
+            outer:
+            for (let i = mult.i_lower; i <= mult.i_upper; i++) {
+                for (let j = mult.j_lower; j <= mult.j_upper; j++) {
+                    for (let k = mult.k_lower; k <= mult.k_upper; k++) {
+                        if (added >= MAX_EXPAND) break outer;
+                        const dx = mult.dx * i, dy = mult.dy * j, dz = mult.dz * k;
+                        out.push([
+                            xb[0] + dx, xb[1] + dx,
+                            xb[2] + dy, xb[3] + dy,
+                            xb[4] + dz, xb[5] + dz,
+                        ]);
+                        added++;
+                    }
+                }
+            }
+        }
+        if (added === 0) out.push(xb);
+    }
+    return out;
 }
 
 // ── Rules ─────────────────────────────────────────────────────────────────────
@@ -452,7 +536,7 @@ _rule('surf-missing-id', (R, F) => {
 });
 
 _rule('duplicate-ids', (R, F) => {
-    for (const type of ['SURF','MATL','SPEC','RAMP','PART','PROP','CTRL','DEVC','VENT']) {
+    for (const type of ['SURF','MATL','SPEC','PART','PROP','CTRL','DEVC','VENT']) {
         const seen = {}, dupes = new Set();
         for (const r of R.filter(r => r.name === type)) {
             const id = String(r.params.ID || '');
@@ -635,7 +719,7 @@ _rule('devc-in-hole', (R, F) => {
 });
 
 _rule('devc-outside-domain', (R, F) => {
-    const meshes = R.filter(r => r.name === 'MESH' && Array.isArray(r.params.XB) && r.params.XB.length === 6).map(r => r.params.XB);
+    const meshes = _expandedMeshXBs(R);
     if (!meshes.length) return;
     const inside = ([x,y,z]) => meshes.some(([x0,x1,y0,y1,z0,z1]) => x0-1e-6<=x&&x<=x1+1e-6&&y0-1e-6<=y&&y<=y1+1e-6&&z0-1e-6<=z&&z<=z1+1e-6);
     for (const d of R.filter(r => r.name === 'DEVC')) {
@@ -844,8 +928,9 @@ _rule('array-count', (R, F) => {
         const xb = r.params.XB;
         if (xb !== undefined) {
             const n = Array.isArray(xb) ? xb.length : 1;
-            if (n !== 6)
-                F.push({ severity:'ERROR', message:`&${r.name} at line ${r.line} XB has ${n} value${n===1?'':'s'} — exactly 6 required (x0,x1,y0,y1,z0,z1).`, hint:`Count the commas: XB must be six comma-separated numbers. FDS raises ERROR(119) with a wrong-length XB.`, line:r.line, rule:'array-count' });
+            const ok = r.name === 'GEOM' ? (n === 6 || n === 4) : n === 6;
+            if (!ok)
+                F.push({ severity:'ERROR', message:`&${r.name} at line ${r.line} XB has ${n} value${n===1?'':'s'} — ${r.name === 'GEOM' ? '4 or 6 required' : 'exactly 6 required (x0,x1,y0,y1,z0,z1)'}.`, hint:`Count the commas: XB must be six comma-separated numbers${r.name === 'GEOM' ? ' (or four for terrain &GEOM)' : ''}. FDS raises ERROR(119) with a wrong-length XB.`, line:r.line, rule:'array-count' });
         }
         const xyz = r.params.XYZ;
         if (xyz !== undefined) {
@@ -934,7 +1019,7 @@ _rule('devc-id-missing', (R, F) => {
 // Geometry outside all mesh bounds is silently dropped by FDS.
 
 _rule('vent-outside-domain', (R, F) => {
-    const meshes = R.filter(r => r.name === 'MESH' && Array.isArray(r.params.XB) && r.params.XB.length === 6).map(r => r.params.XB);
+    const meshes = _expandedMeshXBs(R);
     if (!meshes.length) return;
     const overlaps = (a, b) =>
         a[0] <= b[1]+1e-6 && a[1] >= b[0]-1e-6 &&
@@ -949,7 +1034,7 @@ _rule('vent-outside-domain', (R, F) => {
 });
 
 _rule('obst-outside-domain', (R, F) => {
-    const meshes = R.filter(r => r.name === 'MESH' && Array.isArray(r.params.XB) && r.params.XB.length === 6).map(r => r.params.XB);
+    const meshes = _expandedMeshXBs(R);
     if (!meshes.length) return;
     const overlaps = (a, b) =>
         a[0] < b[1]+1e-6 && a[1] > b[0]-1e-6 &&
@@ -976,7 +1061,7 @@ _rule('obst-outside-domain', (R, F) => {
 
 _rule('vent-not-on-surface', (R, F) => {
     const EPS  = 1e-4;
-    const meshes = R.filter(r => r.name === 'MESH' && Array.isArray(r.params.XB) && r.params.XB.length === 6).map(r => r.params.XB);
+    const meshes = _expandedMeshXBs(R);
     const obsts  = R.filter(r => r.name === 'OBST' && Array.isArray(r.params.XB) && r.params.XB.length === 6).map(r => r.params.XB);
     if (!meshes.length) return;
 
