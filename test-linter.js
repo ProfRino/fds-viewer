@@ -286,6 +286,8 @@ for (const [lbl, fds] of [
 expectClean('XB=6 values (ok)',  inject("&OBST XB=0,5,0,5,0,5, SURF_ID='INERT' /"), 'array-count');
 expectClean('XYZ=3 values (ok)', inject("&DEVC ID='D', QUANTITY='TEMPERATURE', XYZ=1,2,3 /"), 'array-count');
 expectClean('IJK=3 values (ok)', BASE, 'array-count');
+expectClean('GEOM 4-value terrain XB (ok)', inject("&GEOM ID='terrain', SURF_ID='INERT', ZMIN=-1.0, XB=-1,1,-1,1, IJK=2,2, ZVALS=0,0,0,0 /"), 'array-count');
+expectClean('examples/geom_terrain.fds (ok)', fs.readFileSync(path.join(__dirname, 'examples', 'geom_terrain.fds'), 'utf8'), 'array-count');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RULE: reac-missing-fuel
@@ -359,10 +361,10 @@ for (const [lbl, fds] of [
     ['duplicate SURF',  inject("&SURF ID='WALL', COLOR='GRAY' /\n&SURF ID='WALL', COLOR='RED' /")],
     ['duplicate MATL',  inject("&MATL ID='WOOD', CONDUCTIVITY=0.1, SPECIFIC_HEAT=1.0, DENSITY=500 /\n&MATL ID='WOOD', CONDUCTIVITY=0.2, SPECIFIC_HEAT=1.0, DENSITY=600 /")],
     ['duplicate DEVC',  inject("&DEVC ID='TC1', QUANTITY='TEMPERATURE', XYZ=1,1,1 /\n&DEVC ID='TC1', QUANTITY='TEMPERATURE', XYZ=2,2,2 /")],
-    ['duplicate RAMP',  inject("&RAMP ID='R1', T=0, F=0 /\n&RAMP ID='R1', T=60, F=1 /\n&RAMP ID='R1', T=0, F=0.5 /")],
     ['duplicate SPEC',  inject("&SPEC ID='FUEL', FORMULA='C3H8' /\n&SPEC ID='FUEL', FORMULA='C4H10' /")],
 ]) { expect(lbl, fds, 'duplicate-ids'); }
 expectClean('unique IDs', BASE_FIRE, 'duplicate-ids');
+expectClean('repeated RAMP IDs (ok)', inject("&RAMP ID='R1', T=0, F=0 /\n&RAMP ID='R1', T=60, F=1 /\n&RAMP ID='R1', T=120, F=0.5 /"), 'duplicate-ids');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RULE: burn-away-surf-id6
@@ -470,6 +472,9 @@ for (const [lbl, xb] of [
 }
 expectClean('VENT on mesh face', inject("&VENT XB=0,0,0,10,0,10, SURF_ID='OPEN' /"), 'vent-outside-domain');
 expectClean('VENT on top face',  inject("&VENT XB=0,10,0,10,10,10, SURF_ID='OPEN' /"), 'vent-outside-domain');
+expectClean('VENT on MULT-expanded MESH (I_LOWER/I_UPPER)', "&HEAD CHID='m' /\n&TIME T_END=10 /\n&MULT ID='M1', DX=10, I_LOWER=0, I_UPPER=1 /\n&MESH IJK=10,10,10, XB=0,10,0,10,0,10, MULT_ID='M1' /\n&VENT XB=20,20,0,10,0,10, SURF_ID='OPEN' /\n&TAIL /", 'vent-outside-domain');
+expectClean('VENT on MULT-expanded MESH (N_LOWER/N_UPPER DXB)', "&HEAD CHID='m2' /\n&TIME T_END=10 /\n&MULT ID='M2', DXB=10,10,0,0,0,0, N_LOWER=0, N_UPPER=1 /\n&MESH IJK=10,10,10, XB=0,10,0,10,0,10, MULT_ID='M2' /\n&VENT XB=20,20,0,10,0,10, SURF_ID='OPEN' /\n&TAIL /", 'vent-outside-domain');
+expectClean('commented /&OBST line ignored by linter', inject("&OBST XB=0,1,0,1,0,1, SURF_ID='INERT' /\n/&OBST XB=99,100,99,100,99,100, SURF_ID='INERT' /"), 'obst-outside-domain');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RULE: obst-outside-domain
